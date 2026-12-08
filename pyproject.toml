@@ -9,7 +9,7 @@ description = "A production-style RAG service over the ROS 2 docs: hybrid retrie
 readme = "README.md"
 license = { text = "MIT" }
 authors = [{ name = "Muhammad Haroon Khan" }]
-requires-python = ">=3.10,<3.13"
+requires-python = ">=3.10,<3.14"
 dependencies = [
     "numpy>=1.26",
     "pyyaml>=6",
