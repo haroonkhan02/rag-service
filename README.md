@@ -8,10 +8,8 @@
 
 A production-style question-answering service over the ROS 2 documentation. It takes the
 retrieval pipeline of [robotics-docs-rag](https://github.com/haroonkhan02/robotics-docs-rag)
-(section chunking, BM25 + embeddings, cross-encoder reranking, cited answers) and turns it
-into something you can deploy and measure: an HTTP API with caching, streaming, rate limits,
-load shedding, tracing, a container image, a load test, a cost estimate and an answer
-evaluation.
+(section chunking, BM25 + embeddings, reranking, cited answers) and makes it something you
+can deploy and measure.
 
 ## What it does
 
@@ -21,8 +19,7 @@ evaluation.
   semantic (a paraphrase close enough to a cached question).
 - Per-client token-bucket rate limit (429), a bounded queue that sheds load (503), and one
   shared computation for identical questions that arrive together.
-- OpenTelemetry traces, and answer backends behind one interface: Claude, a local MLX
-  model, or no LLM at all.
+- OpenTelemetry traces; Claude, a local MLX model or no LLM behind one answer interface.
 - Answers are scored for correctness and citations; a regression gate from
   [llm-eval-harness](https://github.com/haroonkhan02/llm-eval-harness) compares two runs.
 
@@ -107,8 +104,7 @@ Full tables: [load test](reports/load_test.md), [semantic cache](reports/semanti
 rag-service/
 ├── configs/service.yaml      defaults; override with RAGSVC__SECTION__KEY env vars
 ├── Dockerfile                index and models baked in; runs offline as a non-root user
-├── eval/                     paraphrases and look-alike questions for the cache study
-├── evals/                    per-question answer scores read by the regression gate
+├── eval/, evals/             cache study questions; answer scores read by the regression gate
 ├── src/ragsvc/
 │   ├── config.py             typed settings, validated at start-up
 │   ├── download.py, ingest.py, chunking.py, bundle.py, build_index.py   corpus -> index
@@ -116,10 +112,8 @@ rag-service/
 │   ├── cache.py, ratelimit.py   exact + semantic cache; token bucket per client
 │   ├── generate.py, cost.py  Claude, MLX and extractive answers, streamed; list prices
 │   ├── tracing.py            OpenTelemetry spans, trace propagation, ASGI middleware
-│   ├── service.py            cache -> search -> generate, single flight, load shedding
-│   ├── app.py, serve.py      FastAPI routes, SSE; start-up and warm-up
-│   ├── loadtest.py, load_study.py, cache_study.py, trace_study.py   the measurements
-│   ├── answer_eval.py, answer_report.py, cost_study.py   answer quality and cost
+│   ├── service.py, app.py, serve.py   cache -> search -> generate; FastAPI routes, SSE
+│   ├── *_study.py, loadtest.py, answer_*.py   load, cache, trace, answer and cost studies
 │   └── evalset.py, parity.py metrics and the parity check
 ├── reports/                  one markdown + JSON file per study; stored answers
 ├── scripts/docker_smoke.sh   starts the image offline and calls the API
@@ -134,9 +128,8 @@ uv pip install -e ".[models,serve,dev]"      # extras: anthropic, mlx, otel, eva
 ragsvc-download            # ROS 2 docs, 3 arXiv papers, eval set (~66 MB)
 ragsvc-build-index         # ~20 s of embedding on Apple silicon
 ragsvc-serve               # http://127.0.0.1:8000
-```
 
-```bash
+# from a second terminal
 curl -s localhost:8000/search -H 'content-type: application/json' \
   -d '{"query": "How do I record only two topics into a bag?"}'
 curl -N localhost:8000/ask -H 'content-type: application/json' \
@@ -146,17 +139,14 @@ curl -N localhost:8000/ask -H 'content-type: application/json' \
 Answers from Claude require an Anthropic API key in `ANTHROPIC_API_KEY`. Without one, set
 `RAGSVC__GENERATION__BACKEND=mlx` (local model, Apple silicon) or `extractive` (quotes the
 top passage). `RAGSVC_API_KEYS=key1,key2` makes an `X-API-Key` header mandatory.
-`RAGSVC__TRACING__ENABLED=true` sends spans over OTLP/HTTP to
-`OTEL_EXPORTER_OTLP_ENDPOINT`.
+`RAGSVC__TRACING__ENABLED=true` sends spans over OTLP/HTTP to `OTEL_EXPORTER_OTLP_ENDPOINT`.
+
+The Docker image builds a checksummed index and bundles both retrieval models, so the
+container needs no network. It answers without an LLM unless you pass the backend and key.
 
 ```bash
 docker build -t rag-service . && docker run -p 8000:8000 rag-service
-```
-
-The image builds the index and bundles both retrieval models, so the container needs no
-network. It answers without an LLM unless you pass the backend and key.
-
-```bash
+# rerun the studies and the tests
 ragsvc-loadtest && ragsvc-cache-study && ragsvc-trace-study    # reports/*.md
 ragsvc-answer-eval generate --name hybrid_rerank    # then: judge, report
 ragsvc-cost && pytest -q
@@ -171,22 +161,18 @@ ragsvc-cost && pytest -q
 | Semantic hits are not stored under the new wording | Otherwise reuse chains (A serves B, B serves C) drift from the question that was searched |
 | Truncated and refused answers are never cached | A cache should not make one bad answer permanent |
 | Span parents are passed explicitly | A streamed response resumes in another task, where OpenTelemetry's context variables cannot be detached |
-| The index is built inside the image | Every container serves the same checksummed index and starts without network access |
 
 ## Limitations
 
-- One process: caches and rate-limit buckets live in memory, so replicas would not share
-  them. Redis for both is the usual fix.
+- One process: caches and rate limits are in memory. Replicas would need Redis to share them.
 - Throughput with reranking is bounded by one cross-encoder pass per query. Batching
   several queries into one pass is the next thing to try.
-- The load generator shares the machine with the service, and every load scenario except
-  the rate-limit one is closed loop, which understates latency under real overload.
-- The paraphrase and look-alike sets are small and written by me with the docs in mind; the
-  paraphrases retrieve better than the original questions (Hit@5 0.885 against 0.803).
-- Answer quality is judged by small local models on 66 questions I wrote. Claude answers,
-  real Claude token counts and thinking tokens are not measured.
-- The container image (2 GB) is built and smoke-tested in CI only, with the no-LLM backend;
-  on the CI runner's CPU the cross-encoder takes 2.6 s per search.
+- The load generator shares the machine, and all scenarios but the rate-limit one are closed
+  loop, which understates latency under real overload.
+- The paraphrase and look-alike sets are small and mine; the paraphrases retrieve better
+  than the original questions (Hit@5 0.885 against 0.803).
+- Answers are judged by small local models, on 66 questions I wrote.
+- The 2 GB image has only run in CI, without an LLM; there a rerank takes 2.6 s.
 
 ## License
 
